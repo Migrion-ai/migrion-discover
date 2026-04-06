@@ -1,0 +1,17 @@
+{
+  "name": "migrion-discover",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.17.1",
+  "scripts": {
+    "dev:web": "tsx apps/discover-web/src/server.ts",
+    "dev:api": "tsx services/discover-api/src/server.ts",
+    "lint": "node scripts/enforce-boundaries.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2"
+  }
+}
