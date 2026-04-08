@@ -8,9 +8,11 @@
     "dev:api": "tsx services/discover-api/src/server.ts",
     "lint": "node scripts/enforce-boundaries.mjs",
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.json"
+    "build": "tsc -p tsconfig.json",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run build"
   },
   "devDependencies": {
+    "@types/node": "^25.5.2",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2"
   }
