@@ -17,22 +17,26 @@ export interface CsvIngestResult {
   rawRows: number;
 }
 
-const COLUMN_ALIASES: Record<string, string> = {
-  service_name: 'serviceName',
-  service: 'serviceName',
-  name: 'serviceName',
-  path: 'endpoint',
-  route: 'endpoint',
-  http_method: 'method',
-  owner: 'ownerTeam',
-  owner_team: 'ownerTeam',
-  team: 'ownerTeam',
-  env: 'environment',
-  environment: 'environment',
+const COLUMN_ALIASES: Record<string, string[]> = {
+  serviceName: ['service_name', 'service', 'servicename'],
+  endpoint: ['endpoint', 'path', 'route', 'url'],
+  method: ['method', 'http_method', 'verb'],
+  ownerTeam: ['owner_team', 'owner', 'team', 'ownerteam'],
+  environment: ['environment', 'env'],
 };
 
+function resolveHeader(raw: string): string {
+  const lower = raw.toLowerCase().trim();
+  for (const [canonical, aliases] of Object.entries(COLUMN_ALIASES)) {
+    if (lower === canonical.toLowerCase() || aliases.includes(lower)) {
+      return canonical;
+    }
+  }
+  return lower;
+}
+
 function parseCsvLine(line: string): string[] {
-  const cells: string[] = [];
+  const fields: string[] = [];
   let current = '';
   let inQuotes = false;
 
@@ -46,69 +50,79 @@ function parseCsvLine(line: string): string[] {
         inQuotes = !inQuotes;
       }
     } else if (ch === ',' && !inQuotes) {
-      cells.push(current.trim());
+      fields.push(current.trim());
       current = '';
     } else {
       current += ch;
     }
   }
-  cells.push(current.trim());
-  return cells;
-}
-
-function normalizeHeader(raw: string): string {
-  const lower = raw.toLowerCase().replace(/\s+/g, '_');
-  return COLUMN_ALIASES[lower] ?? lower;
+  fields.push(current.trim());
+  return fields;
 }
 
 export function parseAndNormalizeCsv(csv: string): CsvIngestResult {
-  const hash = createHash('sha256').update(csv).digest('hex');
-  const ingestKey = hash;
-
   const lines = csv.split(/\r?\n/).filter((l) => l.trim().length > 0);
+
   if (lines.length === 0) {
-    return { records: [], errors: ['CSV is empty'], ingestKey, rawRows: 0 };
+    return { records: [], errors: ['CSV is empty'], ingestKey: '', rawRows: 0 };
   }
 
-  const headers = parseCsvLine(lines[0]).map(normalizeHeader);
-  const rawRows = lines.length - 1;
+  const headerRaw = parseCsvLine(lines[0]);
+  const headers = headerRaw.map(resolveHeader);
 
-  const requiredFields = ['serviceName', 'endpoint', 'method'];
-  const missingRequired = requiredFields.filter((f) => !headers.includes(f));
-  if (missingRequired.length > 0) {
-    return {
-      records: [],
-      errors: [`Missing required columns: ${missingRequired.join(', ')}`],
-      ingestKey,
-      rawRows,
-    };
+  const errors: string[] = [];
+
+  for (const required of ['serviceName', 'endpoint', 'method']) {
+    if (!headers.includes(required)) {
+      errors.push(`Missing required column: ${required}. Accepted aliases: ${COLUMN_ALIASES[required]?.join(', ') ?? required}`);
+    }
+  }
+
+  if (errors.length > 0) {
+    return { records: [], errors, ingestKey: '', rawRows: 0 };
   }
 
   const records: NormalizedRecord[] = [];
-  const errors: string[] = [];
+  const rowErrors: string[] = [];
 
   for (let i = 1; i < lines.length; i++) {
-    const cells = parseCsvLine(lines[i]);
-    const row: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      row[h] = cells[idx] ?? '';
-    });
+    const row = parseCsvLine(lines[i]);
+    const get = (col: string): string => {
+      const idx = headers.indexOf(col);
+      return idx >= 0 ? (row[idx] ?? '').trim() : '';
+    };
 
-    if (!row['serviceName'] || !row['endpoint'] || !row['method']) {
-      errors.push(`Row ${i}: missing required field(s)`);
+    const serviceName = get('serviceName');
+    const endpoint = get('endpoint');
+    const method = get('method').toUpperCase();
+
+    if (!serviceName) {
+      rowErrors.push(`Row ${i + 1}: serviceName is required`);
+      continue;
+    }
+    if (!endpoint) {
+      rowErrors.push(`Row ${i + 1}: endpoint is required`);
+      continue;
+    }
+    if (!method) {
+      rowErrors.push(`Row ${i + 1}: method is required`);
       continue;
     }
 
     records.push({
-      serviceName: row['serviceName'],
-      endpoint: row['endpoint'],
-      method: row['method'].toUpperCase(),
-      ownerTeam: row['ownerTeam'] ?? '',
-      environment: row['environment'] ?? 'prod',
+      serviceName,
+      endpoint,
+      method,
+      ownerTeam: get('ownerTeam'),
+      environment: get('environment') || 'prod',
       sourceRow: i,
       source: 'csv',
     });
   }
 
-  return { records, errors, ingestKey, rawRows };
+  errors.push(...rowErrors);
+
+  const ingestKey = createHash('sha256').update(csv).digest('hex');
+
+  return { records, errors, ingestKey, rawRows: lines.length - 1 };
 }

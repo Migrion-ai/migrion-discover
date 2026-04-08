@@ -144,6 +144,46 @@ export function createHandler(store = new NormalizedIngestStore(dataRoot), scori
       return;
     }
 
+    const servicesMatch = req.method === 'GET' && req.url?.match(/^\/services\/([^/?]+)$/);
+    if (servicesMatch) {
+      const workspaceId = decodeURIComponent(servicesMatch[1]);
+      const records = await store.readRecords(workspaceId);
+      const scores = await scoreWorkspace(workspaceId, scoringDataRoot);
+
+      const scoreMap = new Map(scores.map((s) => [s.serviceName, s]));
+
+      const byService = new Map<string, { endpoints: Array<{ method: string; path: string }>; ownerTeams: Set<string> }>();
+      for (const r of records) {
+        if (!byService.has(r.serviceName)) {
+          byService.set(r.serviceName, { endpoints: [], ownerTeams: new Set() });
+        }
+        const svc = byService.get(r.serviceName)!;
+        const key = `${r.method}:${r.endpoint}`;
+        if (!svc.endpoints.find((e) => `${e.method}:${e.path}` === key)) {
+          svc.endpoints.push({ method: r.method, path: r.endpoint });
+        }
+        if (r.ownerTeam) svc.ownerTeams.add(r.ownerTeam);
+      }
+
+      const services = Array.from(byService.entries()).map(([name, data]) => {
+        const score = scoreMap.get(name);
+        return {
+          name,
+          endpointCount: data.endpoints.length,
+          endpoints: data.endpoints,
+          ownerTeams: Array.from(data.ownerTeams),
+          score: score?.score ?? 0,
+          envOnlyProd: score?.envOnlyProd ?? false,
+          missingOwnerTeamCount: score?.missingOwnerTeamCount ?? 0,
+        };
+      });
+
+      services.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+
+      writeJson(res, 200, { workspaceId, services });
+      return;
+    }
+
     writeJson(res, 404, {
       error: 'not_found',
       message: 'Route not found',
