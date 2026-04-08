@@ -1,12 +1,21 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import path from 'node:path';
-import { parseAndNormalizeCsv } from './csv-ingest';
-import { NormalizedIngestStore } from './normalized-ingest-store';
-import { scoreWorkspace } from './scoring';
+import { parseAndNormalizeCsv } from './csv-ingest.js';
+import { NormalizedIngestStore } from './normalized-ingest-store.js';
+import { scoreWorkspace } from './scoring.js';
+import type { DiscoveredService, Endpoint, Dependency } from '../../../packages/domain/src/index.js';
 
 const port = Number(process.env.PORT || 4174);
 const dataRoot = process.env.DISCOVER_DATA_DIR || path.join(process.cwd(), '.data', 'discover-api');
+
+// In-memory services store (MVP)
+const servicesStore = new Map<string, DiscoveredService>();
+
+let serviceCounter = 0;
+function nextId(): string {
+  return `svc-${++serviceCounter}`;
+}
 
 function writeJson(res: ServerResponse, statusCode: number, payload: unknown): void {
   res.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' });
@@ -20,10 +29,70 @@ async function readRequestBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+interface RegisterServiceBody {
+  name?: unknown;
+  workspaceId?: unknown;
+  endpoints?: unknown;
+  dependencies?: unknown;
+}
+
 export function createHandler(store = new NormalizedIngestStore(dataRoot), scoringDataRoot = dataRoot) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (req.method === 'GET' && req.url === '/health') {
       writeJson(res, 200, { status: 'ok', service: 'discover-api' });
+      return;
+    }
+
+    // GET /services — list all discovered services
+    if (req.method === 'GET' && req.url === '/services') {
+      writeJson(res, 200, { services: Array.from(servicesStore.values()) });
+      return;
+    }
+
+    // POST /services — register a service
+    if (req.method === 'POST' && req.url === '/services') {
+      let body: RegisterServiceBody;
+      try {
+        body = JSON.parse(await readRequestBody(req)) as RegisterServiceBody;
+      } catch {
+        writeJson(res, 400, { error: 'invalid_json', message: 'Request body must be valid JSON.' });
+        return;
+      }
+
+      if (typeof body.name !== 'string' || !body.name.trim()) {
+        writeJson(res, 400, { error: 'validation_failed', message: 'Field "name" is required.' });
+        return;
+      }
+      if (typeof body.workspaceId !== 'string' || !body.workspaceId.trim()) {
+        writeJson(res, 400, { error: 'validation_failed', message: 'Field "workspaceId" is required.' });
+        return;
+      }
+
+      const id = nextId();
+      const service: DiscoveredService = {
+        id,
+        name: body.name.trim(),
+        workspaceId: body.workspaceId.trim(),
+        endpoints: Array.isArray(body.endpoints) ? (body.endpoints as Endpoint[]) : [],
+        dependencies: Array.isArray(body.dependencies) ? (body.dependencies as Dependency[]) : [],
+        discoveredAt: new Date().toISOString(),
+      };
+
+      servicesStore.set(id, service);
+      writeJson(res, 201, service);
+      return;
+    }
+
+    // GET /services/:id — get service detail
+    const serviceDetailMatch = req.method === 'GET' && req.url?.match(/^\/services\/([^/?]+)$/);
+    if (serviceDetailMatch) {
+      const id = decodeURIComponent(serviceDetailMatch[1]);
+      const service = servicesStore.get(id);
+      if (!service) {
+        writeJson(res, 404, { error: 'not_found', message: `Service "${id}" not found.` });
+        return;
+      }
+      writeJson(res, 200, service);
       return;
     }
 
@@ -78,7 +147,14 @@ export function createHandler(store = new NormalizedIngestStore(dataRoot), scori
     writeJson(res, 404, {
       error: 'not_found',
       message: 'Route not found',
-      availableRoutes: ['GET /health', 'GET /scores/:workspaceId', 'POST /ingest/csv']
+      availableRoutes: [
+        'GET /health',
+        'GET /services',
+        'POST /services',
+        'GET /services/:id',
+        'GET /scores/:workspaceId',
+        'POST /ingest/csv',
+      ]
     });
   };
 }
